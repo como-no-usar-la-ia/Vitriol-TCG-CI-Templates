@@ -71,7 +71,7 @@ migrate:dev:
     - |
       for pkg in mtcg-common catalog library search ingest auth rules; do
         git clone --depth=1 \
-          "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_NAMESPACE}/${pkg}.git" \
+          "http://oauth2:${CI_CLONE_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_NAMESPACE}/${pkg}.git" \
           "/tmp/${pkg}" 2>/dev/null || true
       done
     - pip install -q -e /tmp/mtcg-common/ 2>/dev/null || true
