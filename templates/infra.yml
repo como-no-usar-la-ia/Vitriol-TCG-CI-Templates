@@ -39,6 +39,7 @@ validate:compose:
   variables:
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_DAEMON_OPTIONS: "--insecure-registry ${REGISTRY}"
   script:
     - docker compose
         -f docker-compose.yml
