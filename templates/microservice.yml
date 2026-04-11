@@ -191,7 +191,7 @@ deploy:dev:
   before_script:
     - apk add -q openssh-client curl
     - eval $(ssh-agent -s)
-    - chmod 400 "${DEPLOY_SSH_KEY}" && ssh-add "${DEPLOY_SSH_KEY}"
+    - echo "${DEPLOY_SSH_KEY}" | base64 -d > /tmp/deploy_key && chmod 400 /tmp/deploy_key && ssh-add /tmp/deploy_key
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - ssh-keyscan -p 22 -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
   script:
@@ -278,7 +278,7 @@ undeploy:dev:
   before_script:
     - apk add -q openssh-client
     - eval $(ssh-agent -s)
-    - chmod 400 "${DEPLOY_SSH_KEY}" && ssh-add "${DEPLOY_SSH_KEY}"
+    - echo "${DEPLOY_SSH_KEY}" | base64 -d > /tmp/deploy_key && chmod 400 /tmp/deploy_key && ssh-add /tmp/deploy_key
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
   script:
@@ -313,7 +313,7 @@ deploy:prod:
   before_script:
     - apk add -q openssh-client curl
     - eval $(ssh-agent -s)
-    - chmod 400 "${DEPLOY_SSH_KEY}" && ssh-add "${DEPLOY_SSH_KEY}"
+    - echo "${DEPLOY_SSH_KEY}" | base64 -d > /tmp/deploy_key && chmod 400 /tmp/deploy_key && ssh-add /tmp/deploy_key
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - ssh-keyscan -p 22 -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
   script:
