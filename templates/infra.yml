@@ -36,10 +36,10 @@ validate:compose:
   services:
     - name: docker:24-dind
       alias: docker
+      command: ["--insecure-registry=${REGISTRY}"]
   variables:
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"
-    DOCKER_DAEMON_OPTIONS: "--insecure-registry ${REGISTRY}"
   script:
     - docker compose
         -f docker-compose.yml

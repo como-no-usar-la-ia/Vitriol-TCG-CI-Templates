@@ -129,11 +129,10 @@ build:
   services:
     - name: docker:24-dind
       alias: docker
+      command: ["--insecure-registry=${REGISTRY}"]
   variables:
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"
-    # Permite que el daemon DinD acepte el registry HTTP interno
-    DOCKER_DAEMON_OPTIONS: "--insecure-registry ${REGISTRY}"
     IMAGE_SHA: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA}"
     IMAGE_LATEST: "${CI_REGISTRY_IMAGE}:latest"
     IMAGE_BRANCH: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}"
