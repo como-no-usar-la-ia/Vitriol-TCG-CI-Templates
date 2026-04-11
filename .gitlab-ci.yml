@@ -5,3 +5,10 @@
 workflow:
   rules:
     - when: never
+
+# Job placeholder __REDACTADO_AUTH__ por GitLab para validar la config.
+# Nunca se ejecuta gracias al workflow rule anterior.
+noop:
+  script: echo "noop"
+  rules:
+    - when: never
