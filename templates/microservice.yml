@@ -1,0 +1,389 @@
+# =============================================================================
+# ci-templates/templates/microservice.yml
+# Template CI/CD reutilizable para microservicios de Vitriol TCG
+# =============================================================================
+#
+# Uso en cada servicio (.gitlab-ci.yml):
+#
+#   variables:
+#     SERVICE_NAME:       "bff"
+#     SERVICE_PORT:       "8000"
+#     SERVICE_PORT_DEV:   "18000"
+#     SERVICE_HEALTH_PATH: "/health"    # default; catalog usa "/catalog/health"
+#     PYTHON_VERSION:     "3.12"        # default: "3.11"
+#     PACKAGES: "mtcg-common events mtcg-nats-common"  # vacío si no tiene
+#
+#   include:
+#     - project: '$CI_PROJECT_NAMESPACE/ci-templates'
+#       file: '/templates/microservice.yml'
+#       ref: main
+#
+# Variables CI/CD de grupo (configurar una vez en GitLab → Group → CI/CD → Variables):
+#   DEPLOY_SSH_KEY      - Clave privada SSH para deploy (type: File, masked)
+#   DEPLOY_HOST         - IP del servidor de deploy (ej: 192.0.2.17)
+#   DEPLOY_USER         - Usuario SSH (ej: deploy)
+#   REGISTRY            - URL del registry (ej: 192.0.2.16:5005)
+# =============================================================================
+
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  DOCKER_DRIVER: overlay2
+  DOCKER_BUILDKIT: "1"
+  PYTHON_VERSION: "3.11"
+  PACKAGES: ""
+  SERVICE_HEALTH_PATH: "/health"
+  DEPLOY_DIR: /srv/vitriol
+
+# =============================================================================
+# STAGE: test
+# =============================================================================
+test:
+  stage: test
+  image: python:${PYTHON_VERSION}-slim
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+      variables:
+        POSTGRES_USER: mtcg
+        POSTGRES_PASSWORD: __REDACTADO_CLAVE_EN_DATABASE_URL__
+        POSTGRES_DB: mtcg
+    - name: nats:2.10-alpine
+      alias: nats
+      command: ["nats-server", "--jetstream"]
+    - name: redis:7-alpine
+      alias: redis
+      command: ["redis-server", "--requirepass", "__REDACTADO_REDIS_PASSWORD__"]
+  variables:
+    # Infra de tests — apuntan a los service containers
+    TEST_DATABASE_URL: "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@postgres:5432/mtcg_test"
+    TEST_NATS_URL: "__REDACTADO_NATS_USER_PASS__//nats:4222"
+    TEST_REDIS_URL: "redis://:__REDACTADO_REDIS_PASSWORD__@redis:6379"
+    # Vars para servicios que usan nombre propio (auth, bff, etc.)
+    AUTH_DATABASE_URL: "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@postgres:5432/mtcg_test"
+    AUTH_JWT_SECRET_KEY: "__REDACTADO_AUTH_JWT_SECRET_KEY__"
+    AUTH_EMAIL_PROVIDER: "smtp"
+    AUTH_EMAIL_SMTP_HOST: "localhost"
+    AUTH_EMAIL_SMTP_PORT: "1025"
+    BFF_JWT_SECRET_KEY: "__REDACTADO_AUTH_JWT_SECRET_KEY__"
+    BFF_RATE_LIMIT_REDIS_URL: "redis://:__REDACTADO_REDIS_PASSWORD__@redis:6379"
+    RULES_REDIS_URL: "redis://:__REDACTADO_REDIS_PASSWORD__@redis:6379/4"
+    ENVIRONMENT: "test"
+    TESTING: "true"
+  cache:
+    key: "${CI_PROJECT_NAME}-py${PYTHON_VERSION}-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .venv/
+      - vendor/
+    policy: pull-push
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git postgresql-client
+    # Clonar paquetes compartidos al vendor/
+    - |
+      if [ -n "${PACKAGES}" ]; then
+        mkdir -p vendor
+        for pkg in ${PACKAGES}; do
+          if [ ! -d "vendor/${pkg}/.git" ]; then
+            git clone --depth=1 \
+              "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_NAMESPACE}/${pkg}.git" \
+              "vendor/${pkg}"
+          else
+            git -C "vendor/${pkg}" pull --ff-only
+          fi
+        done
+      fi
+    # Instalar paquetes compartidos y servicio
+    - python -m venv .venv
+    - source .venv/bin/activate
+    - pip install -q --upgrade pip
+    - |
+      if [ -n "${PACKAGES}" ]; then
+        for pkg in ${PACKAGES}; do
+          pip install -q -e "vendor/${pkg}/"
+        done
+      fi
+    - pip install -q -e ".[dev]" 2>/dev/null || pip install -q -e .
+    # Esperar PostgreSQL y crear base de datos de tests
+    - until pg_isready -h postgres -U mtcg -q; do sleep 1; done
+    - PGPASSWORD=__REDACTADO_CLAVE_EN_DATABASE_URL__ psql -h postgres -U mtcg -c "CREATE DATABASE mtcg_test;" 2>/dev/null || true
+  script:
+    - source .venv/bin/activate
+    - pytest tests/ -m "not integration" -q --tb=__REDACTADO_INTERNAL_API_SECRET__ --no-header
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    when: always
+    expire_in: 1 week
+    reports:
+      junit: report.xml
+
+# =============================================================================
+# STAGE: build
+# Construye la imagen Docker y la sube al Container Registry
+# =============================================================================
+build:
+  stage: build
+  image: docker:24
+  services:
+    - name: docker:24-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    IMAGE_SHA: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA}"
+    IMAGE_LATEST: "${CI_REGISTRY_IMAGE}:latest"
+    IMAGE_BRANCH: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}"
+  before_script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    # Clonar paquetes al vendor/ (mismo layout que SVC=. PKGS=vendor espera)
+    - |
+      if [ -n "${PACKAGES}" ]; then
+        mkdir -p vendor
+        for pkg in ${PACKAGES}; do
+          git clone --depth=1 \
+            "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_NAMESPACE}/${pkg}.git" \
+            "vendor/${pkg}"
+        done
+      fi
+  script:
+    # Usar imagen anterior como caché de capas
+    - docker pull "${IMAGE_LATEST}" 2>/dev/null || true
+    - |
+      docker build \
+        --build-arg SVC=. \
+        --build-arg PKGS=vendor \
+        --cache-from "${IMAGE_LATEST}" \
+        --label "org.opencontainers.image.revision=${CI_COMMIT_SHA}" \
+        --label "org.opencontainers.image.ref.name=${CI_COMMIT_REF_NAME}" \
+        --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        -t "${IMAGE_SHA}" \
+        -t "${IMAGE_LATEST}" \
+        -t "${IMAGE_BRANCH}" \
+        .
+    - docker push "${IMAGE_SHA}"
+    - docker push "${IMAGE_LATEST}"
+    - docker push "${IMAGE_BRANCH}"
+  after_script:
+    - echo "IMAGE=${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA}" > build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+    expire_in: 1 week
+
+# =============================================================================
+# STAGE: deploy:dev
+# Despliega en entorno dev (cualquier branch != master)
+# =============================================================================
+deploy:dev:
+  stage: deploy
+  image: alpine:3.19
+  environment:
+    name: dev/${CI_COMMIT_REF_SLUG}
+    url: "http://${DEPLOY_HOST}:${SERVICE_PORT_DEV}"
+    on_stop: undeploy:dev
+    auto_stop_in: 3 days
+  variables:
+    CURRENT_ENV: dev
+    DEPLOY_PORT: "${SERVICE_PORT_DEV}"
+    GIT_STRATEGY: none
+  before_script:
+    - apk add -q openssh-client curl
+    - eval $(ssh-agent -s)
+    - echo "${DEPLOY_SSH_KEY}" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -p 22 -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
+  script:
+    - |
+      ssh -o StrictHostKeyChecking=no "${DEPLOY_USER}@${DEPLOY_HOST}" bash << EOF
+        set -e
+        REGISTRY_IMAGE="${CI_REGISTRY_IMAGE}"
+        NEW_TAG="${CI_COMMIT_SHA}"
+        SVC="${SERVICE_NAME}"
+        ENV_NAME="dev"
+        HEALTH_PATH="${SERVICE_HEALTH_PATH}"
+        DEPLOY_PORT="${SERVICE_PORT_DEV}"
+        DEPLOY_DIR="${DEPLOY_DIR}"
+        REGISTRY="${REGISTRY}"
+
+        echo "==> Autenticando en registry..."
+        docker login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+
+        echo "==> Pulling imagen \${REGISTRY_IMAGE}:\${NEW_TAG}..."
+        docker pull "\${REGISTRY_IMAGE}:\${NEW_TAG}"
+
+        echo "==> Guardando imagen anterior para rollback..."
+        PREV_IMAGE=\$(docker inspect "mtcg-\${ENV_NAME}-\${SVC}-1" \
+          --format='{{.Config.Image}}' 2>/dev/null || echo "")
+
+        echo "==> Actualizando .env.\${ENV_NAME}..."
+        ENV_FILE="\${DEPLOY_DIR}/.env.\${ENV_NAME}"
+        VAR_NAME="\$(echo \${SVC} | tr '[:lower:]-' '[:upper:]_')_IMAGE"
+        if grep -q "^\${VAR_NAME}=" "\${ENV_FILE}" 2>/dev/null; then
+          sed -i "s|^\${VAR_NAME}=.*|\${VAR_NAME}=\${REGISTRY_IMAGE}:\${NEW_TAG}|" "\${ENV_FILE}"
+        else
+          echo "\${VAR_NAME}=\${REGISTRY_IMAGE}:\${NEW_TAG}" >> "\${ENV_FILE}"
+        fi
+
+        echo "==> Desplegando \${SVC} en \${ENV_NAME}..."
+        cd "\${DEPLOY_DIR}"
+        COMPOSE_PROJECT_NAME="mtcg-\${ENV_NAME}" \
+          docker compose \
+            --env-file ".env.\${ENV_NAME}" \
+            -f docker-compose.yml \
+            -f docker-compose.deploy.yml \
+            up -d --no-deps --no-build "\${SVC}"
+
+        echo "==> Health check (máx 60s)..."
+        for i in \$(seq 1 12); do
+          STATUS=\$(curl -sf -o /dev/null -w "%{http_code}" \
+            "http://localhost:\${DEPLOY_PORT}\${HEALTH_PATH}" 2>/dev/null || echo "000")
+          if [ "\${STATUS}" = "200" ]; then
+            echo "==> Servicio activo (intento \${i}/12)"
+            exit 0
+          fi
+          echo "   Intento \${i}/12 — HTTP \${STATUS}, esperando 5s..."
+          sleep 5
+        done
+
+        echo "==> ERROR: Health check fallido. Ejecutando rollback..."
+        if [ -n "\${PREV_IMAGE}" ]; then
+          sed -i "s|^\${VAR_NAME}=.*|\${VAR_NAME}=\${PREV_IMAGE}|" "\${ENV_FILE}"
+          COMPOSE_PROJECT_NAME="mtcg-\${ENV_NAME}" \
+            docker compose \
+              --env-file ".env.\${ENV_NAME}" \
+              -f docker-compose.yml \
+              -f docker-compose.deploy.yml \
+              up -d --no-deps --no-build "\${SVC}"
+          echo "==> Rollback a \${PREV_IMAGE} ejecutado."
+        fi
+        exit 1
+      EOF
+  rules:
+    - if: '$CI_COMMIT_BRANCH != "master" && $CI_COMMIT_BRANCH != null'
+      when: on_success
+  needs:
+    - job: build
+      artifacts: true
+
+undeploy:dev:
+  stage: deploy
+  image: alpine:3.19
+  environment:
+    name: dev/${CI_COMMIT_REF_SLUG}
+    action: stop
+  variables:
+    GIT_STRATEGY: none
+  before_script:
+    - apk add -q openssh-client
+    - eval $(ssh-agent -s)
+    - echo "${DEPLOY_SSH_KEY}" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
+  script:
+    - |
+      ssh -o StrictHostKeyChecking=no "${DEPLOY_USER}@${DEPLOY_HOST}" bash << EOF
+        cd "${DEPLOY_DIR}"
+        COMPOSE_PROJECT_NAME="mtcg-dev" \
+          docker compose \
+            --env-file ".env.dev" \
+            -f docker-compose.yml \
+            -f docker-compose.deploy.yml \
+            stop "${SERVICE_NAME}" || true
+      EOF
+  rules:
+    - if: '$CI_COMMIT_BRANCH != "master" && $CI_COMMIT_BRANCH != null'
+      when: manual
+
+# =============================================================================
+# STAGE: deploy:prod
+# Despliega en producción (solo branch master)
+# =============================================================================
+deploy:prod:
+  stage: deploy
+  image: alpine:3.19
+  environment:
+    name: prod
+    url: "http://${DEPLOY_HOST}:${SERVICE_PORT}"
+  variables:
+    CURRENT_ENV: prod
+    DEPLOY_PORT: "${SERVICE_PORT}"
+    GIT_STRATEGY: none
+  before_script:
+    - apk add -q openssh-client curl
+    - eval $(ssh-agent -s)
+    - echo "${DEPLOY_SSH_KEY}" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -p 22 -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
+  script:
+    - |
+      ssh -o StrictHostKeyChecking=no "${DEPLOY_USER}@${DEPLOY_HOST}" bash << EOF
+        set -e
+        REGISTRY_IMAGE="${CI_REGISTRY_IMAGE}"
+        NEW_TAG="${CI_COMMIT_SHA}"
+        SVC="${SERVICE_NAME}"
+        ENV_NAME="prod"
+        HEALTH_PATH="${SERVICE_HEALTH_PATH}"
+        DEPLOY_PORT="${SERVICE_PORT}"
+        DEPLOY_DIR="${DEPLOY_DIR}"
+
+        echo "==> Autenticando en registry..."
+        docker login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+
+        echo "==> Pulling imagen \${REGISTRY_IMAGE}:\${NEW_TAG}..."
+        docker pull "\${REGISTRY_IMAGE}:\${NEW_TAG}"
+
+        echo "==> Guardando imagen anterior para rollback..."
+        PREV_IMAGE=\$(docker inspect "mtcg-\${ENV_NAME}-\${SVC}-1" \
+          --format='{{.Config.Image}}' 2>/dev/null || echo "")
+
+        echo "==> Actualizando .env.\${ENV_NAME}..."
+        ENV_FILE="\${DEPLOY_DIR}/.env.\${ENV_NAME}"
+        VAR_NAME="\$(echo \${SVC} | tr '[:lower:]-' '[:upper:]_')_IMAGE"
+        if grep -q "^\${VAR_NAME}=" "\${ENV_FILE}" 2>/dev/null; then
+          sed -i "s|^\${VAR_NAME}=.*|\${VAR_NAME}=\${REGISTRY_IMAGE}:\${NEW_TAG}|" "\${ENV_FILE}"
+        else
+          echo "\${VAR_NAME}=\${REGISTRY_IMAGE}:\${NEW_TAG}" >> "\${ENV_FILE}"
+        fi
+
+        echo "==> Desplegando \${SVC} en producción..."
+        cd "\${DEPLOY_DIR}"
+        COMPOSE_PROJECT_NAME="mtcg-prod" \
+          docker compose \
+            --env-file ".env.\${ENV_NAME}" \
+            -f docker-compose.yml \
+            -f docker-compose.deploy.yml \
+            up -d --no-deps --no-build "\${SVC}"
+
+        echo "==> Health check (máx 60s)..."
+        for i in \$(seq 1 12); do
+          STATUS=\$(curl -sf -o /dev/null -w "%{http_code}" \
+            "http://localhost:\${DEPLOY_PORT}\${HEALTH_PATH}" 2>/dev/null || echo "000")
+          if [ "\${STATUS}" = "200" ]; then
+            echo "==> Servicio activo en producción (intento \${i}/12)"
+            exit 0
+          fi
+          echo "   Intento \${i}/12 — HTTP \${STATUS}, esperando 5s..."
+          sleep 5
+        done
+
+        echo "==> ERROR: Health check fallido. Ejecutando rollback..."
+        if [ -n "\${PREV_IMAGE}" ]; then
+          sed -i "s|^\${VAR_NAME}=.*|\${VAR_NAME}=\${PREV_IMAGE}|" "\${ENV_FILE}"
+          COMPOSE_PROJECT_NAME="mtcg-prod" \
+            docker compose \
+              --env-file ".env.\${ENV_NAME}" \
+              -f docker-compose.yml \
+              -f docker-compose.deploy.yml \
+              up -d --no-deps --no-build "\${SVC}"
+          echo "==> Rollback a \${PREV_IMAGE} ejecutado."
+        fi
+        exit 1
+      EOF
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "master"'
+      when: on_success
+  needs:
+    - job: build
+      artifacts: true

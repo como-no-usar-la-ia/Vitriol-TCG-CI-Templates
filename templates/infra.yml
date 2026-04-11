@@ -1,0 +1,149 @@
+# =============================================================================
+# ci-templates/templates/infra.yml
+# Template CI/CD para el repositorio infra de Vitriol TCG
+# =============================================================================
+#
+# Uso en infra/.gitlab-ci.yml:
+#
+#   include:
+#     - project: '$CI_PROJECT_NAMESPACE/ci-templates'
+#       file: '/templates/infra.yml'
+#       ref: main
+#
+# Variables CI/CD de grupo requeridas:
+#   DEPLOY_SSH_KEY  - Clave privada SSH
+#   DEPLOY_HOST     - IP del servidor de deploy
+#   DEPLOY_USER     - Usuario SSH
+#   DB_PASSWORD     - Password de PostgreSQL (prod)
+#   DB_PASSWORD_DEV - Password de PostgreSQL (dev)
+# =============================================================================
+
+stages:
+  - validate
+  - migrate
+  - sync
+
+variables:
+  DEPLOY_DIR: /srv/vitriol
+
+# =============================================================================
+# STAGE: validate
+# Valida la configuración de docker-compose antes de hacer cualquier cambio
+# =============================================================================
+validate:compose:
+  stage: validate
+  image: docker:24
+  services:
+    - name: docker:24-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - docker compose
+        -f docker-compose.yml
+        -f docker-compose.services.yml
+        -f docker-compose.deploy.yml
+        config > /dev/null
+    - echo "Configuración de compose válida"
+
+# =============================================================================
+# STAGE: migrate — Dev
+# Aplica migraciones Alembic en base de datos dev (cualquier branch)
+# =============================================================================
+migrate:dev:
+  stage: migrate
+  image: python:3.11-slim
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+      variables:
+        POSTGRES_USER: mtcg
+        POSTGRES_PASSWORD: __REDACTADO_CLAVE_EN_DATABASE_URL__
+        POSTGRES_DB: mtcg
+  variables:
+    DATABASE_URL: "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@postgres:5432/mtcg"
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git
+    # Instalar dependencias de Alembic (usa venv de catalog)
+    - pip install -q alembic asyncpg sqlalchemy
+    # Clonar modelos necesarios para Alembic
+    - |
+      for pkg in mtcg-common catalog library search ingest auth rules; do
+        git clone --depth=1 \
+          "http://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_NAMESPACE}/${pkg}.git" \
+          "/tmp/${pkg}" 2>/dev/null || true
+      done
+    - pip install -q -e /tmp/mtcg-common/ 2>/dev/null || true
+  script:
+    - cd alembic
+    - alembic upgrade head
+  rules:
+    - if: '$CI_COMMIT_BRANCH != "master"'
+      when: on_success
+  allow_failure: true
+
+# =============================================================================
+# STAGE: migrate — Prod (manual, solo master)
+# =============================================================================
+migrate:prod:
+  stage: migrate
+  image: alpine:3.19
+  variables:
+    GIT_STRATEGY: none
+  before_script:
+    - apk add -q openssh-client
+    - eval $(ssh-agent -s)
+    - echo "${DEPLOY_SSH_KEY}" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
+  script:
+    - |
+      ssh -o StrictHostKeyChecking=no "${DEPLOY_USER}@${DEPLOY_HOST}" bash << 'EOF'
+        set -e
+        echo "==> Ejecutando migraciones en producción..."
+        cd /srv/vitriol
+        COMPOSE_PROJECT_NAME=mtcg-prod \
+          docker compose \
+            --env-file .env.prod \
+            -f docker-compose.yml \
+            run --rm catalog \
+            sh -c "cd /app && python -m alembic -c /srv/vitriol/alembic/alembic.ini upgrade head"
+        echo "==> Migraciones completadas."
+      EOF
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "master"'
+      when: manual
+  needs:
+    - job: validate:compose
+
+# =============================================================================
+# STAGE: sync
+# Sincroniza archivos de infra al servidor de deploy via SSH/rsync
+# =============================================================================
+sync:deploy-files:
+  stage: sync
+  image: alpine:3.19
+  before_script:
+    - apk add -q openssh-client rsync
+    - eval $(ssh-agent -s)
+    - echo "${DEPLOY_SSH_KEY}" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
+  script:
+    - |
+      # Sincronizar archivos compose y nginx al servidor
+      rsync -az --delete \
+        --exclude='.git' \
+        --exclude='*.override.yml' \
+        --exclude='.env*' \
+        --exclude='alertmanager/secrets*' \
+        -e "ssh -o StrictHostKeyChecking=no" \
+        ./ \
+        "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/"
+    - echo "==> Archivos de infra sincronizados a ${DEPLOY_HOST}:${DEPLOY_DIR}"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "master"'
+      when: on_success
+  needs:
+    - job: validate:compose

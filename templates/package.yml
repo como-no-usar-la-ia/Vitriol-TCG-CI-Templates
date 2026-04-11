@@ -1,0 +1,96 @@
+# =============================================================================
+# ci-templates/templates/package.yml
+# Template CI/CD para paquetes compartidos de Vitriol TCG
+# =============================================================================
+#
+# Uso en cada package (.gitlab-ci.yml):
+#
+#   variables:
+#     PACKAGE_NAME: "mtcg-common"
+#     PYTHON_VERSION: "3.11"
+#     # Microservicios que dependen de este package (trigger en master)
+#     DOWNSTREAM_SERVICES: "auth bff catalog library search ocr vector rules ingest"
+#
+#   include:
+#     - project: '$CI_PROJECT_NAMESPACE/ci-templates'
+#       file: '/templates/package.yml'
+#       ref: main
+# =============================================================================
+
+stages:
+  - test
+  - trigger
+
+variables:
+  PYTHON_VERSION: "3.11"
+  DOWNSTREAM_SERVICES: ""
+
+# =============================================================================
+# STAGE: test
+# =============================================================================
+test:
+  stage: test
+  image: python:${PYTHON_VERSION}-slim
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+      variables:
+        POSTGRES_USER: mtcg
+        POSTGRES_PASSWORD: __REDACTADO_CLAVE_EN_DATABASE_URL__
+        POSTGRES_DB: mtcg
+    - name: nats:2.10-alpine
+      alias: nats
+      command: ["nats-server", "--jetstream"]
+  variables:
+    TEST_DATABASE_URL: "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@postgres:5432/mtcg_test"
+    TEST_NATS_URL: "__REDACTADO_NATS_USER_PASS__//nats:4222"
+    ENVIRONMENT: "test"
+    TESTING: "true"
+  cache:
+    key: "${CI_PROJECT_NAME}-py${PYTHON_VERSION}-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .venv/
+    policy: pull-push
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq postgresql-client
+    - until pg_isready -h postgres -U mtcg -q; do sleep 1; done
+    - PGPASSWORD=__REDACTADO_CLAVE_EN_DATABASE_URL__ psql -h postgres -U mtcg -c "CREATE DATABASE mtcg_test;" 2>/dev/null || true
+    - python -m venv .venv
+    - source .venv/bin/activate
+    - pip install -q --upgrade pip
+    - pip install -q -e ".[dev]" 2>/dev/null || pip install -q -e .
+  script:
+    - source .venv/bin/activate
+    - |
+      if ls tests/ 2>/dev/null | grep -q "test_"; then
+        pytest tests/ -q --tb=__REDACTADO_INTERNAL_API_SECRET__ --no-header
+      else
+        echo "Sin tests, OK."
+      fi
+
+# =============================================================================
+# STAGE: trigger
+# Dispara rebuild de microservicios downstream cuando el package cambia en master
+# =============================================================================
+trigger-downstream:
+  stage: trigger
+  image: alpine:3.19
+  before_script:
+    - apk add -q curl
+  script:
+    - |
+      echo "Disparando rebuild de microservicios que dependen de ${PACKAGE_NAME}..."
+      for svc in ${DOWNSTREAM_SERVICES}; do
+        echo "  -> Triggering ${svc}..."
+        curl -sf --fail \
+          -X POST \
+          -F "token=${CI_JOB_TOKEN}" \
+          -F "ref=master" \
+          "${CI_SERVER_URL}/api/v4/projects/${CI_PROJECT_NAMESPACE}%2F${svc}/trigger/pipeline" \
+          || echo "  WARN: No se pudo disparar ${svc} (ignorado)"
+      done
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "master"'
+      when: on_success
+  needs:
+    - job: test

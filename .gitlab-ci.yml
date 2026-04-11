@@ -1,0 +1,7 @@
+# El repo ci-templates no tiene pipeline propio.
+# Los cambios aquí se reflejan automáticamente en todos los repos
+# que hacen include de estos templates en su siguiente ejecución.
+
+workflow:
+  rules:
+    - when: never
