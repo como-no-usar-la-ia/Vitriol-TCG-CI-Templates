@@ -16,7 +16,7 @@
 #   include:
 #     - project: '$CI_PROJECT_NAMESPACE/ci-templates'
 #       file: '/templates/microservice.yml'
-#       ref: main
+#       ref: master
 #
 # Variables CI/CD de grupo (configurar una vez en GitLab → Group → CI/CD → Variables):
 #   DEPLOY_SSH_KEY      - Clave privada SSH para deploy (type: File, masked)
@@ -41,6 +41,15 @@ variables:
 # =============================================================================
 # STAGE: test
 # =============================================================================
+# Lint con ruff — los warnings se tratan como errores (exit != 0 falla el job)
+lint:
+  stage: test
+  image: python:${PYTHON_VERSION}-slim
+  before_script:
+    - pip install -q ruff
+  script:
+    - ruff check .
+
 test:
   stage: test
   image: python:${PYTHON_VERSION}-slim
@@ -118,6 +127,26 @@ test:
     expire_in: 1 week
     reports:
       junit: report.xml
+
+# Tests de integración (manual, no bloquea el pipeline).
+# Hereda services, cache y before_script del job test.
+test:integration:
+  extends: test
+  script:
+    - source .venv/bin/activate
+    - |
+      set +e
+      pytest tests/ -m integration -q --tb=__REDACTADO_INTERNAL_API_SECRET__ --no-header
+      rc=$?
+      # Exit code 5 de pytest = ningún test recolectado — no es un fallo
+      if [ "$rc" = "5" ]; then
+        echo "Sin tests de integración marcados en este servicio — OK"
+        exit 0
+      fi
+      exit $rc
+  rules:
+    - when: manual
+  allow_failure: true
 
 # =============================================================================
 # STAGE: build

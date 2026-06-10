@@ -14,7 +14,7 @@
 #   include:
 #     - project: '$CI_PROJECT_NAMESPACE/ci-templates'
 #       file: '/templates/package.yml'
-#       ref: main
+#       ref: master
 # =============================================================================
 
 stages:
@@ -28,6 +28,20 @@ variables:
 # =============================================================================
 # STAGE: test
 # =============================================================================
+# Lint con ruff — solo si el package tiene configuración [tool.ruff].
+# Los warnings se tratan como errores (exit != 0 falla el job).
+lint:
+  stage: test
+  image: python:${PYTHON_VERSION}-slim
+  script:
+    - |
+      if grep -q "\[tool.ruff\]" pyproject.toml 2>/dev/null; then
+        pip install -q ruff
+        ruff check .
+      else
+        echo "Sin configuración de ruff en pyproject.toml — skip."
+      fi
+
 test:
   stage: test
   image: python:${PYTHON_VERSION}-slim

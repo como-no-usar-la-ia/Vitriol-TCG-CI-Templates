@@ -8,7 +8,7 @@
 #   include:
 #     - project: '$CI_PROJECT_NAMESPACE/ci-templates'
 #       file: '/templates/infra.yml'
-#       ref: main
+#       ref: master
 #
 # Variables CI/CD de grupo requeridas:
 #   DEPLOY_SSH_KEY  - Clave privada SSH
