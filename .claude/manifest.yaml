@@ -1,0 +1,80 @@
+# .claude/manifest.yaml — repo ci-templates/
+# Mapa del repo para el workflow agencial (kit per-repo, K0.1).
+# Generado por discover-project (VIT-28 / K3a) — 2026-09-29.
+# NOTA (hallazgo VIT-23 §2): este repo NO figura en el manifest raíz del
+# umbrella → nació sin seed; generado completo contra código.
+
+project:
+  name: "ci-templates"
+  lang: "yaml"             # Solo GitLab CI (yaml). Sin Python/Node/Dart.
+  monorepo: false
+  code_extensions:
+    - ".yml"
+    - ".yaml"
+
+# ─── Dónde están las cosas ───
+structure:
+  templates_dir: "templates"     # Único contenido real: 3 templates de pipeline
+  scripts_dir: "scripts"         # Vacío (residual)
+  services_dir: null
+  shared_packages_dir: null
+  migrations_dir: null
+
+# ─── Cómo correr cosas ───
+commands:
+  validate: "python3 -c \"import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('**/*.y*ml', recursive=True)]\""
+  test_all: null                 # Sin suite propia: la validación real son los pipelines downstream
+  lint: null
+  typecheck: null
+  start: null
+  note: "Este repo NO tiene pipeline propio (.gitlab-ci.yml:5-6 workflow when: never). Los cambios commiteados a master se reflejan automáticamente en el próximo run de los 16 repos que hacen include. NO hay comando local que simule GitLab CI."
+
+# ─── Commits ───
+commits:
+  flags: "--no-gpg-sign"
+  format: "{type}: {description}"
+  types: [feat, fix, docs, refactor, test, chore, ci]
+  max_subject_length: 72
+  grouping_hint: "un template por commit; cambios de interfaz (variables/jobs) en commit separado con lista de repos afectados"
+
+# ─── Repositorios git ───
+repos:
+  - path: "."
+
+# ─── Testing ───
+testing:
+  mock_policy: "n/a"       # No hay código ejecutable ni tests
+  note: "Sin tests locales. Verificación disponible: (1) parse YAML local, (2) pipeline del propio MR en GitLab (los jobs noop/noop no corren, pero GitLab valida sintaxis del .gitlab-ci.yml del repo), (3) pipeline de UN repo consumer como canary antes de mergear."
+  counts: {}
+
+# ─── Contratos ───
+# Lo que este repo PRODUCE son interfaces de CI: cada template es un contrato
+# (nombre de jobs, stages y variables que los repos consumers esperan).
+contracts:
+  produces:
+    - template: "templates/microservice.yml"
+      consumers_expected: "SERVICE_NAME, SERVICE_PORT, SERVICE_PORT_DEV, SERVICE_HEALTH_PATH, PYTHON_VERSION, PACKAGES (variables del repo)"
+      stages: ["test", "build", "deploy"]
+      jobs: ["lint", "test", "test:integration", "build", "deploy:dev", "undeploy:dev", "deploy:prod"]
+      verified: "templates/microservice.yml:8-20,28-31,45,53,133,155,209,300,333"
+    - template: "templates/package.yml"
+      consumers_expected: "PACKAGE_NAME, PYTHON_VERSION, DOWNSTREAM_SERVICES"
+      stages: ["test", "trigger"]
+      jobs: ["lint", "test", "trigger-downstream"]
+      verified: "templates/package.yml:8-11,20-22,33,45,89"
+    - template: "templates/infra.yml"
+      consumers_expected: "DEPLOY_SSH_KEY, DEPLOY_HOST, DEPLOY_USER, DB_PASSWORD, DB_PASSWORD_DEV (variables de grupo)"
+      stages: ["validate", "migrate", "sync"]
+      jobs: ["validate:compose", "migrate:dev", "migrate:prod", "sync:deploy-files"]
+      verified: "templates/infra.yml:11-16,21-24,33,55,90,125"
+  references: []           # No consume contratos de otros repos (solo ejecuta git/curl/ssh)
+
+# ─── Boundaries ───
+boundaries:
+  forbidden_actions:
+    - "Agregar pipeline propio a este repo (rompería el patrón: es biblioteca, no servicio)"
+    - "Renombrar jobs/stages/variables de un template sin auditar los .gitlab-ci.yml de los 16 repos consumers"
+  consumers:               # Verificado por grep sobre los .gitlab-ci.yml de cada repo (VIT-28)
+    - "infra (templates/infra.yml) — infra/.gitlab-ci.yml:1-5"
+    - "microservices: auth, bff, catalog, ingest, library, ocr, rules, search, social, vector (templates/microservice.yml)"
+    - "packages: events, mtcg-common, mtcg-common-security, mtcg-common-tests, mtcg-nats-common (templates/package.yml)"
