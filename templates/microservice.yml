@@ -23,6 +23,9 @@
 #   DEPLOY_HOST         - IP del servidor de deploy (ej: 192.0.2.17)
 #   DEPLOY_USER         - Usuario SSH (ej: deploy)
 #   REGISTRY            - URL del registry (ej: 192.0.2.16:5005)
+#   DEPLOY_PROD_ENABLED - Gate de deploy:prod: si NO existe, el job se saltea.
+#                         Default: ausente (VIT-64 fase 3: el board la crea
+#                         como variable de grupo con valor true en el cutover)
 # =============================================================================
 
 stages:
@@ -417,8 +420,10 @@ deploy:prod:
         fi
         exit 1
       EOF
+  # Gate VIT-65: sin DEPLOY_PROD_ENABLED el job no entra al pipeline.
+  # Con valor vacío, "0" o "false" también queda salteado.
   rules:
-    - if: '$CI_COMMIT_BRANCH == "master"'
+    - if: '$CI_COMMIT_BRANCH == "master" && $DEPLOY_PROD_ENABLED'
       when: on_success
   needs:
     - job: build
