@@ -158,7 +158,11 @@ build:
   services:
     - name: docker:24-dind
       alias: docker
-      command: ["--insecure-registry=${REGISTRY}"]
+      # Registry unico del homelab, HTTP plano: el flag va hardcodeado porque
+      # GitLab NO expande variables de grupo dentro de services:command
+      # (con ${REGISTRY} el dind arranca sin el flag y el login falla con
+      # "server gave HTTP response to HTTPS client"). Ver VIT-63.
+      command: ["--insecure-registry=192.0.2.23:5005"]
   variables:
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"
