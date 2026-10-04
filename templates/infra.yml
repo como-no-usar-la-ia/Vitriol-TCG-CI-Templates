@@ -119,13 +119,19 @@ migrate:prod:
         # docker-compose.deploy.yml). catalog se define en services.yml:
         # con la cadena corta el run explota con "no such service" (VIT-90).
         COMPOSE_FILES="-f docker-compose.yml -f docker-compose.services.yml -f docker-compose.workers.yml -f docker-compose.observability.yml -f docker-compose.deploy.yml -f docker-compose.observability.deploy.yml"
+        # VIT-92: alembic.ini y versions/ viven en /srv/vitriol/alembic (host,
+        # sincronizado por sync:deploy-files), NO en la imagen de catalog.
+        # Se montan read-only en el run y se hace cd al punto de montaje:
+        # alembic.ini usa script_location = . (relativo al CWD).
         COMPOSE_PROJECT_NAME=mtcg-prod \
           docker compose \
             --env-file .env.prod \
             ${COMPOSE_FILES} \
             --profile ingress --profile social \
-            run --rm catalog \
-            sh -c "cd /app && python -m alembic -c /srv/vitriol/alembic/alembic.ini upgrade head"
+            run --rm \
+            -v /srv/vitriol/alembic:/alembic:ro \
+            catalog \
+            sh -c "cd /alembic && python -m alembic -c /alembic/alembic.ini upgrade head"
         echo "==> Migraciones completadas."
       EOF
   rules:
