@@ -136,11 +136,17 @@ sync:deploy-files:
     - ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
   script:
     - |
-      # Sincronizar archivos compose y nginx al servidor
+      # Sincronizar archivos compose y nginx al servidor.
+      # Los excludes no solo omiten el transfer: con --delete también PROTEGEN
+      # esos paths del borrado en el destino (viven solo en la VM o los crean
+      # los contenedores: certs nginx/ssl, __pycache__ de alembic, postgres/init).
       rsync -az --delete \
         --exclude='.git' \
         --exclude='*.override.yml' \
         --exclude='.env*' \
+        --exclude='nginx/ssl' \
+        --exclude='__pycache__' \
+        --exclude='postgres/init' \
         --exclude='alertmanager/secrets*' \
         -e "ssh -o StrictHostKeyChecking=no" \
         ./ \
