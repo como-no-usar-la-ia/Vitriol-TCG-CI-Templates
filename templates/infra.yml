@@ -67,7 +67,8 @@ migrate:dev:
   before_script:
     - apt-get update -qq && apt-get install -y -qq git
     # Instalar dependencias de Alembic (usa venv de catalog)
-    - pip install -q alembic asyncpg sqlalchemy
+    # pgvector: la migración inicial (2fc13b966c44) importa pgvector.sqlalchemy
+    - pip install -q alembic asyncpg sqlalchemy pgvector
     # Clonar modelos necesarios para Alembic
     - |
       for pkg in mtcg-common catalog library search ingest auth rules; do
