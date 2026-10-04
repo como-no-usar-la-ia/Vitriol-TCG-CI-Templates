@@ -56,7 +56,9 @@ migrate:dev:
   stage: migrate
   image: python:3.11-slim
   services:
-    - name: postgres:16-alpine
+    # pgvector/pgvector:pg16 = postgres 16 + extensión "vector" (la migración
+    # inicial hace CREATE EXTENSION "vector"; postgres:16-alpine plana no la tiene)
+    - name: pgvector/pgvector:pg16
       alias: postgres
       variables:
         POSTGRES_USER: mtcg
