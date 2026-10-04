@@ -366,6 +366,12 @@ deploy:prod:
         HEALTH_PATH="${SERVICE_HEALTH_PATH}"
         DEPLOY_PORT="${SERVICE_PORT}"
         DEPLOY_DIR="${DEPLOY_DIR}"
+        # Cadena canónica de /srv/vitriol (fuente de verdad: infra, header de
+        # docker-compose.deploy.yml). El environment y healthcheck de cada
+        # servicio viven en services.yml/workers.yml; sin los 6 archivos el
+        # contenedor nace sin envs y fuera de mtcg-network. social/nginx solo
+        # resuelven con sus profiles activos (VIT-85).
+        COMPOSE_FILES="-f docker-compose.yml -f docker-compose.services.yml -f docker-compose.workers.yml -f docker-compose.observability.yml -f docker-compose.deploy.yml -f docker-compose.observability.deploy.yml"
 
         echo "==> Autenticando en registry..."
         docker login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
@@ -391,8 +397,8 @@ deploy:prod:
         COMPOSE_PROJECT_NAME="mtcg-prod" \
           docker compose \
             --env-file ".env.\${ENV_NAME}" \
-            -f docker-compose.yml \
-            -f docker-compose.deploy.yml \
+            \${COMPOSE_FILES} \
+            --profile ingress --profile social \
             up -d --no-deps --no-build "\${SVC}"
 
         echo "==> Health check (máx 60s)..."
@@ -413,8 +419,8 @@ deploy:prod:
           COMPOSE_PROJECT_NAME="mtcg-prod" \
             docker compose \
               --env-file ".env.\${ENV_NAME}" \
-              -f docker-compose.yml \
-              -f docker-compose.deploy.yml \
+              \${COMPOSE_FILES} \
+              --profile ingress --profile social \
               up -d --no-deps --no-build "\${SVC}"
           echo "==> Rollback a \${PREV_IMAGE} ejecutado."
         fi
