@@ -41,10 +41,18 @@ validate:compose:
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"
   script:
+    # Misma cadena canónica que usan deploy:prod y migrate:prod en la VM:
+    # así el validate de cada pipeline prueba que los 6 archivos resuelven
+    # todos los servicios (VIT-90: "no such service: catalog" no se
+    # detectaba con la cadena corta de 3).
     - docker compose
         -f docker-compose.yml
         -f docker-compose.services.yml
+        -f docker-compose.workers.yml
+        -f docker-compose.observability.yml
         -f docker-compose.deploy.yml
+        -f docker-compose.observability.deploy.yml
+        --profile ingress --profile social
         config > /dev/null
     - echo "Configuración de compose válida"
 
@@ -107,10 +115,15 @@ migrate:prod:
         set -e
         echo "==> Ejecutando migraciones en producción..."
         cd /srv/vitriol
+        # Cadena canónica de /srv/vitriol (fuente de verdad: header de
+        # docker-compose.deploy.yml). catalog se define en services.yml:
+        # con la cadena corta el run explota con "no such service" (VIT-90).
+        COMPOSE_FILES="-f docker-compose.yml -f docker-compose.services.yml -f docker-compose.workers.yml -f docker-compose.observability.yml -f docker-compose.deploy.yml -f docker-compose.observability.deploy.yml"
         COMPOSE_PROJECT_NAME=mtcg-prod \
           docker compose \
             --env-file .env.prod \
-            -f docker-compose.yml \
+            ${COMPOSE_FILES} \
+            --profile ingress --profile social \
             run --rm catalog \
             sh -c "cd /app && python -m alembic -c /srv/vitriol/alembic/alembic.ini upgrade head"
         echo "==> Migraciones completadas."
