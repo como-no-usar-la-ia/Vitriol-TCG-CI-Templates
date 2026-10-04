@@ -107,10 +107,14 @@ migrate:prod:
         set -e
         echo "==> Ejecutando migraciones en producción..."
         cd /srv/vitriol
+        # Cadena canónica de 6 -f (única fuente: header de docker-compose.deploy.yml).
+        # Con solo el base, el servicio catalog no existe: "no such service: catalog"
+        # (mismo defecto que VIT-85 arregló en deploy:prod de microservice.yml).
+        COMPOSE_FILES="-f docker-compose.yml -f docker-compose.services.yml -f docker-compose.workers.yml -f docker-compose.observability.yml -f docker-compose.deploy.yml -f docker-compose.observability.deploy.yml"
         COMPOSE_PROJECT_NAME=mtcg-prod \
           docker compose \
             --env-file .env.prod \
-            -f docker-compose.yml \
+            ${COMPOSE_FILES} \
             run --rm catalog \
             sh -c "cd /app && python -m alembic -c /srv/vitriol/alembic/alembic.ini upgrade head"
         echo "==> Migraciones completadas."
