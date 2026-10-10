@@ -14,8 +14,11 @@
 # equivocado (decisión D1 del plan VIT-98).
 #
 # REQUISITOS en el repo consumidor (mobile):
-#   - productFlavors "test" (applicationIdSuffix .test) y "prod" en
+#   - productFlavors "qa" (applicationIdSuffix .test) y "prod" en
 #     android/app/build.gradle — sin flavors, los builds fallan.
+#     AGP prohíbe flavors que empiecen con "test" (nombre reservado para las
+#     test tasks de gradle): el flavor del ambiente de test se llama "qa";
+#     applicationId/label/versionName sí llevan el vocabulario test.
 #   - signingConfigs.release leyendo android/key.properties si existe, con
 #     fallback a debug signing (así está hoy; el job de release inyecta
 #     key.properties efímero en el workspace de CI, nunca se commitea).
@@ -48,8 +51,9 @@
 # Notas:
 #   - Los jobs no llevan tags (runner sin tags, igual que el resto de templates).
 #   - v1 sin cache de gradle/pub: medir duración antes de decidir cachear.
-#   - Los nombres de APK (app-test-debug.apk / app-prod-release.apk) siguen el
-#     patrón gradle flavor+buildtype; verificar en la primera corrida real.
+#   - Los nombres de APK siguen el patrón gradle flavor+buildtype
+#     (app-qa-debug.apk / app-prod-release.apk); verificar en la primera
+#     corrida real.
 # =============================================================================
 
 stages:
@@ -101,11 +105,11 @@ build:debug-test:
   script:
     - flutter build apk
         --debug
-        --flavor test
+        --flavor qa
         --dart-define=API_BASE_URL=${API_BASE_URL_TEST}
   artifacts:
     paths:
-      - build/app/outputs/flutter-apk/app-test-debug.apk
+      - build/app/outputs/flutter-apk/app-qa-debug.apk
     expire_in: 7 days
 
 # =============================================================================
