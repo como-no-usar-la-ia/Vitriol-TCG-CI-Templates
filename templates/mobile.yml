@@ -1,0 +1,143 @@
+# =============================================================================
+# ci-templates/templates/mobile.yml
+# Template CI/CD para la app mobile Flutter de Vitriol TCG (VIT-98 / VIT-99)
+# =============================================================================
+#
+# Pipeline APK dual-ambiente: analyze + test automáticos en cada push/MR,
+# dos builds de APK manuales a demanda (flujo del board: APK cuando quiere):
+#   build:debug-test  -> APK debug firmado con debug key, apunta a test
+#   build:release-prod-> APK release firmado con keystore real, apunta a prod
+#
+# El ambiente va fijado en COMPILE-TIME vía --dart-define=API_BASE_URL (lo lee
+# lib/core/config/app_config.dart): el par (flavor, API_BASE_URL) se fija
+# junto en cada job, garantía de que un APK nunca apunta al ambiente
+# equivocado (decisión D1 del plan VIT-98).
+#
+# REQUISITOS en el repo consumidor (mobile):
+#   - productFlavors "test" (applicationIdSuffix .test) y "prod" en
+#     android/app/build.gradle — sin flavors, los builds fallan.
+#   - signingConfigs.release leyendo android/key.properties si existe, con
+#     fallback a debug signing (así está hoy; el job de release inyecta
+#     key.properties efímero en el workspace de CI, nunca se commitea).
+#   - Tests unitarios en test/; integration_test/ queda FUERA (requiere API
+#     viva y device; reactivar cuando exista device en el runner).
+#
+# Uso en mobile/.gitlab-ci.yml:
+#
+#   include:
+#     - project: '$CI_PROJECT_NAMESPACE/ci-templates'
+#       file: '/templates/mobile.yml'
+#       ref: master
+#
+# Variables de proyecto (opcionales, con estos defaults):
+#   FLUTTER_VERSION     - "3.24.0" (toolchain fvm del host; la imagen del
+#                         runner es ghcr.io/cirruslabs/flutter:${FLUTTER_VERSION})
+#   API_BASE_URL_TEST   - https://test.vitrioltcg.com/api/v1
+#   API_BASE_URL_PROD   - https://vitrioltcg.com/api/v1
+#
+# Variables CI/CD de grupo (board, GitLab → Group → CI/CD → Variables):
+#   KEYSTORE_B64    - Keystore .jks en base64. Tipo esperado: File (la var
+#                     contiene un PATH al archivo con el base64). Si se carga
+#                     como variable normal (texto), el job también la soporta.
+#   KEY_ALIAS       - Alias de la clave (masked)
+#   KEY_PASSWORD    - Password de la clave (masked)
+#   STORE_PASSWORD  - Password del keystore (masked)
+#   Si ALGUNA falta, build:release-prod NO aparece en el pipeline (rules):
+#   nunca se genera un APK release debug-firmado por accidente (decisión D3).
+#
+# Notas:
+#   - Los jobs no llevan tags (runner sin tags, igual que el resto de templates).
+#   - v1 sin cache de gradle/pub: medir duración antes de decidir cachear.
+#   - Los nombres de APK (app-test-debug.apk / app-prod-release.apk) siguen el
+#     patrón gradle flavor+buildtype; verificar en la primera corrida real.
+# =============================================================================
+
+stages:
+  - analyze
+  - test
+  - build
+
+variables:
+  FLUTTER_VERSION: "3.24.0"
+  API_BASE_URL_TEST: "https://test.vitrioltcg.com/api/v1"
+  API_BASE_URL_PROD: "https://vitrioltcg.com/api/v1"
+
+# =============================================================================
+# Base común: imagen con toolchain Flutter + Android SDK, deps resueltas
+# =============================================================================
+.flutter:
+  image: ghcr.io/cirruslabs/flutter:${FLUTTER_VERSION}
+  before_script:
+    - flutter --version
+    - flutter pub get
+
+# =============================================================================
+# STAGE: analyze — automático en cada push/MR
+# =============================================================================
+analyze:
+  extends: .flutter
+  stage: analyze
+  script:
+    - flutter analyze
+
+# =============================================================================
+# STAGE: test — automático en cada push/MR
+# Solo test/: integration_test/ requiere API viva (fuera de alcance v1)
+# =============================================================================
+test:
+  extends: .flutter
+  stage: test
+  script:
+    - flutter test test/
+
+# =============================================================================
+# STAGE: build — APK debug -> test (manual, siempre disponible)
+# =============================================================================
+build:debug-test:
+  extends: .flutter
+  stage: build
+  rules:
+    - when: manual
+  script:
+    - flutter build apk
+        --debug
+        --flavor test
+        --dart-define=API_BASE_URL=${API_BASE_URL_TEST}
+  artifacts:
+    paths:
+      - build/app/outputs/flutter-apk/app-test-debug.apk
+    expire_in: 7 days
+
+# =============================================================================
+# STAGE: build — APK release -> prod (manual, solo con keystore configurado)
+# Firma: decode KEYSTORE_B64 + key.properties efímero (build.gradle lo lee si
+# existe, storeFile absoluto para no depender del cwd relativo de file()).
+# =============================================================================
+build:release-prod:
+  extends: .flutter
+  stage: build
+  rules:
+    - if: '$KEYSTORE_B64 && $KEY_ALIAS && $KEY_PASSWORD && $STORE_PASSWORD'
+      when: manual
+  script:
+    - export KEYSTORE_FILE="${CI_PROJECT_DIR}/android/app/vitriol-release.jks"
+    # KEYSTORE_B64 tipo File => la variable ES un path al archivo con el b64;
+    # tipo texto => es el b64 en sí. Soportar ambos: error de carga del board
+    # no debe morir con "No such file or directory" críptico.
+    - |
+      if [ -f "${KEYSTORE_B64}" ]; then
+        base64 -d "${KEYSTORE_B64}" > "${KEYSTORE_FILE}"
+      else
+        printf '%s' "${KEYSTORE_B64}" | base64 -d > "${KEYSTORE_FILE}"
+      fi
+    - printf 'storeFile=%s\nkeyAlias=%s\nkeyPassword=%s\nstorePassword=%s\n'
+        "${KEYSTORE_FILE}" "${KEY_ALIAS}" "${KEY_PASSWORD}" "${STORE_PASSWORD}"
+        > android/key.properties
+    - flutter build apk
+        --release
+        --flavor prod
+        --dart-define=API_BASE_URL=${API_BASE_URL_PROD}
+  artifacts:
+    paths:
+      - build/app/outputs/flutter-apk/app-prod-release.apk
+    expire_in: 30 days
